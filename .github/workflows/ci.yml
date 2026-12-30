@@ -16,6 +16,70 @@ jobs:
   check-merge-commits:
     if: github.event_name == 'pull_request'
     uses: eclipse-platform/eclipse.platform.releng.aggregator/.github/workflows/checkMergeCommits.yml@master
+  # The shared mavenBuild workflow cannot provision the archived 4.28 parent
+  # before Maven reads the project. Preserve its matrix, checks and report names.
+  event_file:
+    name: build / Upload Event File
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: event-file
+          path: ${{ github.event_path }}
   build:
-    uses: eclipse-platform/eclipse.platform.releng.aggregator/.github/workflows/mavenBuild.yml@master
-
+    name: build / Verify ${{ matrix.config.name }}
+    permissions: {}
+    runs-on: ${{ matrix.config.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.config.name == 'Windows' && 'cmd' || 'bash' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows, os: windows-latest }
+          - { name: MacOS, os: macos-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          cache: maven
+          java-version: |
+            11
+            17
+            25
+            21
+          mvn-toolchain-id: |
+            JavaSE-11
+            JavaSE-17
+            JavaSE-25
+            JavaSE-21
+      - uses: stCarolas/setup-maven@12eb41b233df95d49b0c11fc1b5bc8312e5d4ce0 # v5.1
+        with:
+          maven-version: '3.9.16'
+      - name: Prepare Eclipse 4.28 inputs
+        shell: bash
+        run: bash .github/ci/fork-release.sh
+      - name: Build with Maven
+        run: >-
+          ${{ runner.os == 'Linux' && 'xvfb-run' || '' }}
+          mvn --batch-mode --no-transfer-progress --show-version --update-snapshots --errors
+          ${{ runner.os == 'Linux' && '-Dcompare-version-with-baselines.skip=false' || '' }}
+          -Pbree-libs
+          ${{ runner.os == 'Linux' && '-Papi-check' || '' }}
+          --fail-at-end clean verify
+      - name: Upload Test Results for ${{ matrix.config.name }}
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ matrix.config.os }}
+          if-no-files-found: warn
+          path: |
+            ${{ github.workspace }}/**/target/surefire-reports/*.xml
+            ${{ github.workspace }}/**/target/screenshots/*.png
